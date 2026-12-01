@@ -1,0 +1,538 @@
+# Shinzu Payment Gateway — full reference for AI agents and LLMs
+
+This file is written for AI coding agents (Claude, ChatGPT, Cursor, Copilot, Codex and similar).
+It is complete: an agent should not need any other document to install this gateway or integrate it into an app.
+The human will paste this file and then add a request such as "add QRIS payment to my checkout".
+
+====================================================================
+## 0. Rules for the agent
+====================================================================
+
+1. Never ask the human to paste secrets (API_KEY, WEBHOOK_SECRET, GoBiz OTP, tokens) into the chat.
+   Tell them which variable to set in `.env` and let them fill it in themselves.
+2. Never commit `.env`, `data/`, `data/gobiz-session.json`, or any `*.db` file. They hold secrets and live account tokens.
+3. Never expose the gateway port (default 8787) to the internet. The human's app calls it from the same machine or private network.
+4. Never call GoBiz directly from the human's app. Only the gateway talks to GoBiz.
+5. Always verify the webhook signature on the raw request body before trusting a payment.
+6. Mark an order paid only once per bill id (idempotent). Webhooks can arrive more than once.
+7. Tell the human the customer must pay the EXACT `amount` returned (base amount + unique code), not the base amount.
+8. Mention once that the GoBiz API is unofficial and that the human is responsible for their merchant account and legal compliance.
+9. Keep `POLL_MS` at 5000 or higher. Lower values risk the merchant account being limited.
+10. Fit the human's existing project. Before writing code, look at their stack, framework, folder layout,
+    database/ORM, config style, HTTP client, naming and error handling, and follow those. Every project is different:
+    do not impose a fixed structure, new framework, new database or a copy of any example app.
+    The examples in this file are reference snippets; translate them into the human's language and conventions.
+11. Reuse what the project already has (its HTTP client, QR library, job queue, logger, env loader) before adding a dependency.
+12. If something essential is unknown (where orders are stored, which language, where the webhook route goes), ask the human
+    one short question instead of guessing.
+
+====================================================================
+## 1. What it is
+====================================================================
+
+A self-hosted Node.js service for ONE GoPay merchant account (GoBiz).
+
+- Input: the merchant's static QRIS string (starts with `000201`).
+- For each bill it creates a dynamic QRIS with a fixed amount = base amount + unique code (Rp1..Rp499 by default).
+- It polls the merchant's GoBiz transaction feed (every 6 s, only while a bill is open).
+- When a settled transaction with that exact amount appears in the bill's time window, the bill becomes `paid`
+  and the gateway POSTs a signed `payment.paid` webhook to the bill's `callback_url`.
+- Money goes directly from the customer to the merchant's own GoPay account. The gateway never holds funds.
+- Storage: SQLite file `data/gateway.db`. Login tokens: `data/gobiz-session.json`.
+- HTTP API on `127.0.0.1:8787`, JSON only, Bearer API key auth.
+
+Important facts:
+- The GoBiz API is UNOFFICIAL (the same internal calls the GoBiz web dashboard uses). It can change or the account can be limited without notice.
+- Single merchant per install. To serve several merchants, run several instances with different `DATA_DIR`, `PORT`, `.env`.
+- No refunds, no payouts. It only confirms incoming QRIS/GoPay payments in rupiah (IDR, integer, no decimals).
+- No built-in pay page. The human's app renders the `qris` string as a QR code.
+
+====================================================================
+## 2. Install and run
+====================================================================
+
+Requirements: Node.js >= 22.12, npm. A GoPay merchant account with GoBiz login (phone number + OTP). The merchant's static QRIS.
+
+```
+git clone https://github.com/mrtheo-hub/shinzu-payment-gateway.git
+cd shinzu-payment-gateway
+npm install
+cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
+```
+
+Generate two different random secrets (the human runs this and pastes the output into .env):
+
+```
+node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"
+```
+
+Get QRIS_STATIC: the human scans their printed GoPay merchant QR with any QR reader app and copies the TEXT.
+It starts with `000201` and ends with `6304` + 4 hex chars. The gateway validates the CRC at startup.
+
+Log in to GoBiz once (interactive: phone number, then OTP):
+
+```
+npm run login
+```
+
+Start:
+
+```
+npm start
+```
+
+Live test with a real Rp1.000 payment (optional; saves the QR to data/test-qr.gif and waits):
+
+```
+npm run try -- 1000
+```
+
+Run tests:
+
+```
+npm test
+```
+
+Run in production under a process manager (systemd, pm2, Docker, Pterodactyl). Example pm2:
+
+```
+pm2 start index.js --name qris-gateway
+```
+
+Example systemd unit:
+
+```
+[Unit]
+Description=QRIS gateway
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/shinzu-payment-gateway
+ExecStart=/usr/bin/node index.js
+Restart=always
+User=qris
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Example Dockerfile:
+
+```
+FROM node:22-slim
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY . .
+ENV HOST=0.0.0.0
+VOLUME /app/data
+CMD ["node", "index.js"]
+```
+
+Docker note: inside a container HOST must be 0.0.0.0, but publish the port only on localhost
+(`-p 127.0.0.1:8787:8787`) or only on a private Docker network. Requests must still send a `Host`
+header of `127.0.0.1`, `localhost` or `[::1]` (see section 4), so call it as `http://127.0.0.1:8787`
+from the host, or set the Host header explicitly when calling from another container.
+
+====================================================================
+## 3. Configuration (.env)
+====================================================================
+
+| Variable | Default | Meaning |
+|---|---|---|
+| HOST | 127.0.0.1 | Listen address. |
+| PORT | 8787 | Listen port. |
+| API_KEY | required | Bearer key for every API call. At least 24 chars. |
+| WEBHOOK_SECRET | required | HMAC-SHA256 key for webhook signatures. At least 24 chars. |
+| QRIS_STATIC | required | Static merchant QRIS text, 000201...6304XXXX. |
+| POLL_MS | 6000 | GoBiz poll interval while a bill is open. Minimum 5000. |
+| LATE_GRACE_MIN | 30 | Minutes after expiry in which a payment still settles the bill (late=true). |
+| UNIQUE_MAX | 499 | Unique code range 1..UNIQUE_MAX rupiah. Clamped to 50..999. |
+| GOBIZ_AMOUNT_DIVISOR | 100 | GoBiz feed amounts are in sen. Set 1 if it ever sends rupiah. |
+| GOBIZ_APP_VERSION | built-in | x-appversion header for GoBiz login. Change only if login breaks. |
+| DATA_DIR | ./data | Folder for gateway.db and gobiz-session.json. |
+| PAY_URL_TEMPLATE | empty | e.g. https://shop.example.com/pay/{id}. Empty means pay_url is null. |
+| CALLBACK_HEADERS_JSON | empty | Extra headers on every webhook POST, JSON object of strings, e.g. {"x-proxy-secret":"..."}. |
+
+The app that calls the gateway needs its own copy of API_KEY (to call the API) and WEBHOOK_SECRET (to verify webhooks).
+Store them in that app's own secret config / env, never in source code.
+
+====================================================================
+## 4. HTTP API
+====================================================================
+
+Base URL: http://127.0.0.1:8787
+Auth: header `Authorization: Bearer <API_KEY>` on every request.
+Exception: `GET /v1/health` WITHOUT an Authorization header returns only {"ok": true} (liveness probe).
+Content type: application/json. Max body 16 KB.
+Host guard: requests whose Host header is not 127.0.0.1, localhost or [::1] get 403 forbidden_host.
+
+Error shape (all errors):
+
+```
+{"error": {"message": "human readable text", "code": "machine_code"}}
+```
+
+Error codes and HTTP status:
+- 401 unauthorized — missing or wrong API key
+- 403 forbidden_host — Host header not local
+- 400/413/422 validation_error — bad JSON, body too large, invalid field
+- 404 not_found — unknown route or bill id
+- 409 conflict — cancel on a bill that is not pending
+- 503 gobiz_login_required — gateway not logged in to GoBiz; cannot create bills
+- 429 unique_exhausted — every unique code for this base amount is reserved right now; retry shortly
+- 429 rate_limited — too many auth/OTP attempts
+- 502 gobiz_error — GoBiz itself returned an error (during login)
+- 500 internal
+
+---------------------------------
+### POST /v1/invoices — create a bill
+---------------------------------
+
+Request body:
+
+| Field | Type | Required | Rules |
+|---|---|---|---|
+| amount | integer | yes | Base amount in rupiah, 1000..10000000. The unique code is added on top. |
+| reference | string | no | Your order id, max 100 chars. Returned in the webhook. |
+| description | string | no | Max 200 chars. |
+| callback_url | string | no | http:// or https:// URL that receives the payment.paid webhook. |
+| expires_in | integer | no | Minutes, 5..60, default 15. |
+
+Optional header: `Idempotency-Key: <string up to 100 chars>`. Same key returns the same existing bill.
+Use your order id as the Idempotency-Key so a retry never creates two bills for one order.
+
+Example:
+
+```
+curl -s -X POST http://127.0.0.1:8787/v1/invoices \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: ORDER-1001" \
+  -d '{"amount":50000,"reference":"ORDER-1001","callback_url":"https://shop.example.com/webhooks/qris","expires_in":15}'
+```
+
+Response 201:
+
+```
+{
+  "id": "SPG-9F3A1C0B7D2E4A61",
+  "reference": "ORDER-1001",
+  "description": null,
+  "status": "pending",
+  "base_amount": 50000,
+  "unique_code": 137,
+  "amount": 50137,
+  "qris": "00020101021226...6304ABCD",
+  "pay_url": null,
+  "merchant_name": "TOKO CONTOH",
+  "created_at": "2026-12-01T10:00:00.000Z",
+  "expires_at": "2026-12-01T10:15:00.000Z",
+  "paid_at": null,
+  "late": false
+}
+```
+
+Field notes:
+- id: "SPG-" + 16 uppercase hex chars. Store it on your order.
+- amount: what the customer must pay, exactly. Show it prominently. Store it on your order.
+- qris: the dynamic QRIS string. Render it as a QR code (error correction M is fine). Do not alter it.
+- merchant_name: from tag 59 of the static QRIS, for display.
+- pay_url: only when PAY_URL_TEMPLATE is set (see below).
+
+---------------------------------
+### GET /v1/invoices/{id} — read a bill
+---------------------------------
+
+Same shape as the create response. status is one of: pending, paid, expired, cancelled.
+- pending: waiting for payment
+- paid: settled; paid_at set; late=true if paid after expires_at (within LATE_GRACE_MIN)
+- expired: past expires_at; can still become paid within LATE_GRACE_MIN
+- cancelled: cancelled via API
+
+Use it to poll from your checkout page (every 3–5 s is fine; this only reads SQLite, it does not call GoBiz)
+and to double-check a webhook before delivering a high-value order.
+
+---------------------------------
+### POST /v1/invoices/{id}/cancel — cancel a pending bill
+---------------------------------
+
+No body. 200 with the bill (status cancelled). 409 conflict if the bill is not pending.
+
+---------------------------------
+### GET /v1/health
+---------------------------------
+
+With API key:
+
+```
+{
+  "ok": true,
+  "gobiz": "ok",                 // or "login_required"
+  "merchant_id": "...",
+  "session_updated_at": "...",
+  "pending": 2,
+  "last_error": null,             // last GoBiz polling error text, null when fine
+  "last_poll_at": "...",
+  "version": "1.0.0"
+}
+```
+
+Alert the human when gobiz is "login_required" or last_error stays non-null.
+
+---------------------------------
+### GoBiz login over HTTP (optional, for an admin panel)
+---------------------------------
+
+POST /v1/auth/otp     body {"phone":"08123456789"}       -> {"login_id","expires_at"}; GoBiz sends an OTP by SMS/WhatsApp. Max 3 per 10 min.
+POST /v1/auth/verify  body {"login_id":"...","otp":"123456"} -> {"ok":true,"merchant_id"}; takes effect immediately, no restart. Max 5 tries per login_id; login_id lives 10 min.
+POST /v1/auth/logout  no body                            -> {"ok":true}; deletes the saved session.
+
+All /v1/auth/* routes: 30 requests per IP per 10 minutes. Protect any admin page that exposes this behind the human's own admin login.
+
+---------------------------------
+### pay_url token
+---------------------------------
+
+If PAY_URL_TEMPLATE = "https://shop.example.com/pay/{id}", then
+pay_url = "https://shop.example.com/pay/SPG-...?t=<token>",
+token = first 16 hex chars of HMAC-SHA256(key=API_KEY, message=bill id).
+A pay page can recompute the token and reject links whose t does not match.
+
+Node: crypto.createHmac('sha256', API_KEY).update(id).digest('hex').slice(0, 16)
+PHP:  substr(hash_hmac('sha256', $id, $apiKey), 0, 16)
+Python: hmac.new(api_key.encode(), id.encode(), hashlib.sha256).hexdigest()[:16]
+
+====================================================================
+## 5. Webhook (payment.paid)
+====================================================================
+
+Sent to the bill's callback_url when the bill becomes paid.
+
+```
+POST <callback_url>
+Content-Type: application/json
+X-Timestamp: <unix seconds>
+X-Signature: <hex HMAC-SHA256>
+(+ any headers from CALLBACK_HEADERS_JSON)
+
+{"id":"evt_SPG-9F3A1C0B7D2E4A61","event":"payment.paid","data":{"id":"SPG-9F3A1C0B7D2E4A61","reference":"ORDER-1001","status":"paid","amount":50137,"base_amount":50000,"unique_code":137,"paid_at":"2026-12-01T10:03:41.000Z","late":false}}
+```
+
+Signature: X-Signature = hex( HMAC-SHA256( key = WEBHOOK_SECRET, message = X-Timestamp + "." + raw_body ) )
+
+Receiver MUST:
+1. Read the raw body bytes BEFORE JSON parsing (framework body parsers can change bytes).
+2. Recompute the signature and compare in constant time.
+3. Reject if |now - X-Timestamp| > 300 seconds.
+4. Respond 2xx quickly. Any non-2xx or timeout (10 s) is retried: 30 s, 1 min, 2 min, 4 min ... capped at 30 min, max 10 attempts.
+5. Be idempotent on data.id: mark the order paid only if it is not already paid.
+6. Optionally check data.amount equals the amount stored on the order.
+
+Node.js (Express):
+
+```js
+const crypto = require('node:crypto');
+app.post('/webhooks/qris', express.raw({ type: 'application/json' }), (req, res) => {
+  const ts = req.get('x-timestamp') || '';
+  const sig = req.get('x-signature') || '';
+  const expected = crypto.createHmac('sha256', process.env.WEBHOOK_SECRET)
+    .update(`${ts}.${req.body.toString('utf8')}`).digest('hex');
+  const fresh = Math.abs(Date.now() / 1000 - Number(ts)) <= 300;
+  const ok = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  if (!fresh || !ok) return res.sendStatus(401);
+  const event = JSON.parse(req.body);
+  if (event.event === 'payment.paid') {
+    // UPDATE orders SET status='paid' WHERE gateway_id = event.data.id AND status <> 'paid'
+  }
+  res.sendStatus(200);
+});
+```
+
+Next.js (App Router, route.ts):
+
+```ts
+import crypto from 'node:crypto';
+export async function POST(req: Request) {
+  const raw = await req.text();
+  const ts = req.headers.get('x-timestamp') ?? '';
+  const sig = req.headers.get('x-signature') ?? '';
+  const expected = crypto.createHmac('sha256', process.env.WEBHOOK_SECRET!).update(`${ts}.${raw}`).digest('hex');
+  const fresh = Math.abs(Date.now() / 1000 - Number(ts)) <= 300;
+  const ok = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  if (!fresh || !ok) return new Response('bad signature', { status: 401 });
+  const event = JSON.parse(raw);
+  if (event.event === 'payment.paid') {
+    // mark order paid, idempotent on event.data.id
+  }
+  return new Response('ok');
+}
+```
+
+PHP (plain / Laravel controller body):
+
+```php
+$raw = file_get_contents('php://input');           // Laravel: $request->getContent()
+$ts  = $_SERVER['HTTP_X_TIMESTAMP'] ?? '';          // Laravel: $request->header('X-Timestamp')
+$sig = $_SERVER['HTTP_X_SIGNATURE'] ?? '';
+$expected = hash_hmac('sha256', $ts . '.' . $raw, getenv('WEBHOOK_SECRET'));
+if (abs(time() - (int)$ts) > 300 || !hash_equals($expected, $sig)) { http_response_code(401); exit; }
+$event = json_decode($raw, true);
+if ($event['event'] === 'payment.paid') {
+    // mark order paid, idempotent on $event['data']['id']
+}
+http_response_code(200);
+```
+
+Laravel note: exclude the webhook route from CSRF verification.
+
+Python (Flask):
+
+```python
+import hmac, hashlib, os, time, json
+@app.post("/webhooks/qris")
+def qris_webhook():
+    raw = request.get_data()
+    ts = request.headers.get("X-Timestamp", "")
+    sig = request.headers.get("X-Signature", "")
+    expected = hmac.new(os.environ["WEBHOOK_SECRET"].encode(), f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+    if not ts.isdigit() or abs(time.time() - int(ts)) > 300 or not hmac.compare_digest(expected, sig):
+        abort(401)
+    event = json.loads(raw)
+    if event["event"] == "payment.paid":
+        pass  # mark order paid, idempotent on event["data"]["id"]
+    return "", 200
+```
+
+Python (FastAPI):
+
+```python
+from fastapi import Request, HTTPException
+@app.post("/webhooks/qris")
+async def qris_webhook(request: Request):
+    raw = await request.body()
+    ts = request.headers.get("x-timestamp", "")
+    sig = request.headers.get("x-signature", "")
+    expected = hmac.new(os.environ["WEBHOOK_SECRET"].encode(), f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+    if not ts.isdigit() or abs(time.time() - int(ts)) > 300 or not hmac.compare_digest(expected, sig):
+        raise HTTPException(401)
+    event = json.loads(raw)
+    # mark order paid, idempotent on event["data"]["id"]
+    return {"ok": True}
+```
+
+Go (net/http):
+
+```go
+func qrisWebhook(w http.ResponseWriter, r *http.Request) {
+    raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+    ts := r.Header.Get("X-Timestamp")
+    mac := hmac.New(sha256.New, []byte(os.Getenv("WEBHOOK_SECRET")))
+    mac.Write([]byte(ts + "."))
+    mac.Write(raw)
+    expected := hex.EncodeToString(mac.Sum(nil))
+    sec, err := strconv.ParseInt(ts, 10, 64)
+    if err != nil || math.Abs(float64(time.Now().Unix()-sec)) > 300 ||
+        !hmac.Equal([]byte(expected), []byte(r.Header.Get("X-Signature"))) {
+        http.Error(w, "bad signature", 401); return
+    }
+    // json.Unmarshal(raw, &event); mark order paid, idempotent on event.Data.ID
+    w.WriteHeader(200)
+}
+```
+
+====================================================================
+## 6. Matching rules (how a payment is recognized)
+====================================================================
+
+A GoBiz transaction pays a bill only when ALL hold:
+- transaction status SETTLEMENT or CAPTURE, payment type QRIS or GOPAY;
+- transaction amount == bill.amount exactly (base_amount + unique_code);
+- transaction time in [bill.created_at - 1 minute, bill.expires_at + LATE_GRACE_MIN];
+- that GoBiz transaction id has not paid any other bill (unique index in SQLite).
+
+An amount stays reserved from creation until expires_at + LATE_GRACE_MIN (unless the bill is paid or cancelled),
+so two open bills never share an amount. Unique codes are picked at random from the free ones.
+
+Consequences to explain to the human:
+- If the customer pays a different amount (e.g. forgets the unique code, or types the amount by hand wrong),
+  the bill is NOT matched. Resolve manually from the GoBiz dashboard.
+- Customer-facing text should say: "Pay exactly Rp50.137" (the `amount`), not the base price.
+- An unrelated static-QRIS payment of the same exact amount in the window could match. Unlikely, not impossible.
+
+====================================================================
+## 7. Recommended integration pattern
+====================================================================
+
+The gateway works with any stack (web shop, bot, POS, mobile backend) and any language that can do HTTP + HMAC-SHA256.
+Map these steps onto the human's existing order flow; names and storage are theirs to choose.
+
+Checkout flow in the human's app:
+
+1. Create the order in your DB (status "awaiting_payment").
+2. POST /v1/invoices with amount = order total, reference = order id, Idempotency-Key = order id,
+   callback_url = your webhook URL. Save id, amount, qris, expires_at on the order.
+3. Show the payment page:
+   - QR rendered from `qris` (any QR library: qrcode (npm), endroid/qr-code (PHP), qrcode (Python), go-qrcode (Go));
+   - "Pay exactly Rp{amount}" with Indonesian number formatting (dot thousands separator), and a note
+     that the extra Rp{unique_code} is the payment code;
+   - merchant_name;
+   - countdown to expires_at.
+4. Every 3–5 s the page asks YOUR backend for the order status (your backend may call GET /v1/invoices/{id}).
+   Never call the gateway from the browser: it is local-only and needs the secret API key.
+5. On webhook payment.paid (verified) -> mark order paid -> fulfill. Stop showing the QR.
+6. On expiry with no payment -> offer "create a new QR" (a new bill; use a new Idempotency-Key such as ORDER-1001-2).
+7. If the customer abandons, optionally POST /v1/invoices/{id}/cancel to free the amount early.
+
+Handle errors:
+- 503 gobiz_login_required: show "payment temporarily unavailable" to the customer, alert the admin to log in again.
+- 429 unique_exhausted: retry after a few seconds.
+- Network error to the gateway: the gateway is down; alert the admin.
+
+Health monitoring: call GET /v1/health with the API key every few minutes; alert if gobiz != "ok"
+or last_error stays set.
+
+====================================================================
+## 8. Security checklist
+====================================================================
+
+- Gateway listens on 127.0.0.1 only (or a private network). Never open port 8787 publicly. No TLS is built in.
+- API_KEY and WEBHOOK_SECRET: different, random, 24+ chars, stored in env / secret manager, never in git.
+- data/gobiz-session.json = live GoBiz account tokens. File mode 600, not in git, not in public backups.
+- Verify every webhook signature and timestamp. Use raw body.
+- Idempotent order updates.
+- Admin pages that expose /v1/auth/* must sit behind the app's own admin authentication.
+- Keep POLL_MS >= 5000.
+
+====================================================================
+## 9. Troubleshooting
+====================================================================
+
+- Startup error "Missing in .env: ..." -> fill those variables.
+- "API_KEY and WEBHOOK_SECRET must each be at least 24 random characters." -> generate longer secrets.
+- "QRIS CRC mismatch" / "QRIS does not end with a CRC tag" -> QRIS_STATIC was copied wrong; copy the full text again.
+- 403 forbidden_host -> call it as http://127.0.0.1:8787 (Host header must be local).
+- 401 unauthorized -> header must be exactly "Authorization: Bearer <API_KEY>".
+- health.gobiz = "login_required" -> run `npm run login` again (or the /v1/auth flow).
+- Bills never become paid but the money arrived -> check the customer paid the exact amount; check health.last_error;
+  check GOBIZ_AMOUNT_DIVISOR (feed unit) if amounts look 100x off.
+- GoBiz login fails with "required parameter missing" or similar after a GoBiz update -> try updating GOBIZ_APP_VERSION;
+  check the project's issues for a fix.
+- `npm install` fails on better-sqlite3 -> use Node 22 LTS on a platform with prebuilt binaries, or install a C++ toolchain.
+
+====================================================================
+## 10. Project layout
+====================================================================
+
+index.js            entry: loads config, starts HTTP server and poller
+src/config.js       env parsing and validation
+src/qris.js         EMVCo TLV parse, CRC-16/CCITT-FALSE, static -> dynamic (tag 01=12, tag 54=amount)
+src/store.js        SQLite: bills, unique-code reservation, paid/tx uniqueness, webhook queue
+src/poller.js       GoBiz polling loop, matching, signed webhook delivery with backoff
+src/gobiz.js        unofficial GoBiz client: OTP login, token refresh, transactions feed
+src/server.js       HTTP API, auth, host guard, rate limits
+scripts/login.js    interactive GoBiz login (npm run login)
+scripts/try.js      live end-to-end test (npm run try -- 1000)
+tests/              node:test suite (npm test), no network needed
+
+License: MIT. Not affiliated with Gojek, GoTo, GoPay or GoBiz.

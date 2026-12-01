@@ -1,0 +1,22 @@
+{
+  "name": "shinzu-payment-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted dynamic QRIS gateway for GoPay/GoBiz merchants: static QRIS to per-bill dynamic QRIS with a unique amount, paid status from the GoBiz transaction feed.",
+  "license": "MIT",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "login": "node scripts/login.js",
+    "test": "node --test tests/*.test.js",
+    "try": "node scripts/try.js"
+  },
+  "keywords": ["qris", "gopay", "gobiz", "payment-gateway", "indonesia", "self-hosted"],
+  "dependencies": {
+    "better-sqlite3": "12.11.1",
+    "qrcode-generator": "2.0.4"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
