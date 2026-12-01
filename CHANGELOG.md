@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-01
+
+### Added
+- Browser simulator in `demo/`, live at https://shinzu-payment-gateway-demo.vercel.app. Create a bill, pay it
+  as the customer (exact amount, without the unique code, another amount, after expiry) and watch the GoBiz poll,
+  the match and the signed webhook. It runs fully in the browser: no account, no network calls, no real money.
+- README link to the simulator.
+
+The gateway code is unchanged from 1.0.0.
+
 ## [1.0.0] - 2026-12-01
 
 First public release.
