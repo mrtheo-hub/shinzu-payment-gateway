@@ -11,9 +11,13 @@ Turn your static merchant QR into one exact-amount QR per order, and get a signe
 [![Storage](https://img.shields.io/badge/storage-SQLite-003B57.svg?logo=sqlite&logoColor=white)](#how-it-works)
 [![AI ready](https://img.shields.io/badge/AI%20agents-llms--full.txt-7c3aed.svg)](llms-full.txt)
 
-[Quick start](#quick-start) · [API](#api-reference) · [Webhook](#webhook) · [Matching rules](#matching-rules) · [FAQ](#faq) · [Bahasa Indonesia](#bahasa-indonesia-ringkas)
+**[Try the live simulator](https://shinzu-payment-gateway-demo.vercel.app)** · [Quick start](#quick-start) · [API](#api-reference) · [Webhook](#webhook) · [Matching rules](#matching-rules) · [FAQ](#faq) · [Bahasa Indonesia](#bahasa-indonesia-ringkas)
 
 </div>
+
+---
+
+> **Try it without installing anything:** [shinzu-payment-gateway-demo.vercel.app](https://shinzu-payment-gateway-demo.vercel.app) runs the whole flow in your browser. Create a bill, pay it as the customer, and watch the GoBiz poll, the match and the signed webhook. No account, no real money. Source in [`demo/`](demo/).
 
 ---
 
