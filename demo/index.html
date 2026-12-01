@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QRIS Gateway Simulator · Shinzu Payment Gateway</title>
+  <meta name="description" content="Try Shinzu Payment Gateway in your browser: create a bill, get a dynamic QRIS with a unique code, simulate the customer's payment and watch the signed webhook. No account, no real money.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <div>
+        <h1>QRIS gateway simulator</h1>
+        <p class="lede">Create a bill, pay it as the customer, and watch what the gateway does: unique code, GoBiz polling, matching, signed webhook. Everything runs in this page.</p>
+      </div>
+      <nav class="top-links" aria-label="Project links">
+        <a href="https://github.com/mrtheo-hub/shinzu-payment-gateway">GitHub</a>
+        <a href="https://github.com/mrtheo-hub/shinzu-payment-gateway#api-reference">API docs</a>
+        <a href="https://github.com/mrtheo-hub/shinzu-payment-gateway/blob/main/llms-full.txt">llms-full.txt</a>
+      </nav>
+    </div>
+    <p class="notice" role="note"><strong>Simulation only.</strong> No GoBiz account, no network calls, no real money. The sample QRIS belongs to no merchant, so its QR cannot be paid.</p>
+  </header>
+
+  <main class="grid">
+    <!-- 1. The merchant's own app -->
+    <section class="panel" aria-labelledby="app-h">
+      <div class="panel-head">
+        <span class="step">1</span>
+        <div>
+          <h2 id="app-h">Your app</h2>
+          <p class="sub">Calls <code>POST /v1/invoices</code></p>
+        </div>
+      </div>
+
+      <form id="create" class="form" novalidate>
+        <label class="field">
+          <span>Amount (Rp)</span>
+          <input id="amount" name="amount" type="number" inputmode="numeric" min="1000" max="10000000" step="1" value="50000" required>
+          <small class="hint">1.000 to 10.000.000. The unique code is added on top.</small>
+        </label>
+        <label class="field">
+          <span>Reference</span>
+          <input id="reference" name="reference" type="text" maxlength="100" placeholder="Your order id, e.g. ORDER-1001">
+        </label>
+        <label class="field">
+          <span>Expires in</span>
+          <select id="expires" name="expires">
+            <option value="5">5 minutes</option>
+            <option value="15" selected>15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="60">60 minutes</option>
+          </select>
+        </label>
+        <label class="check">
+          <input id="withHook" type="checkbox" checked>
+          <span>Send a webhook to my <code>callback_url</code></span>
+        </label>
+        <p id="formError" class="error" role="alert" hidden></p>
+        <button class="btn primary" type="submit">Create bill</button>
+      </form>
+
+      <h3 class="list-h">Bills</h3>
+      <ul id="bills" class="bills" aria-live="polite"></ul>
+      <p id="billsEmpty" class="empty">No bills yet. Create one above to get a dynamic QRIS.</p>
+
+      <details class="settings">
+        <summary>Gateway settings (.env)</summary>
+        <label class="field">
+          <span><code>QRIS_STATIC</code></span>
+          <textarea id="qrisStatic" rows="4" spellcheck="false"></textarea>
+          <small id="qrisInfo" class="hint"></small>
+        </label>
+        <p id="qrisWarn" class="warn" hidden>This looks like a real merchant QRIS. A QR made from it can be paid with real money, and this simulator will not detect that payment. Do not scan it.</p>
+        <div class="row">
+          <button id="qrisReset" class="btn ghost" type="button">Use sample QRIS</button>
+        </div>
+        <div class="two">
+          <label class="field">
+            <span><code>UNIQUE_MAX</code></span>
+            <input id="uniqueMax" type="number" min="50" max="999" value="499">
+          </label>
+          <label class="field">
+            <span><code>LATE_GRACE_MIN</code></span>
+            <input id="graceMin" type="number" min="0" max="240" value="30">
+          </label>
+        </div>
+        <label class="field">
+          <span><code>WEBHOOK_SECRET</code></span>
+          <input id="secret" type="text" spellcheck="false" value="demo-webhook-secret-not-for-production">
+        </label>
+      </details>
+    </section>
+
+    <!-- 2. The customer's phone -->
+    <section class="panel customer" aria-labelledby="cust-h">
+      <div class="panel-head">
+        <span class="step">2</span>
+        <div>
+          <h2 id="cust-h">Customer</h2>
+          <p class="sub">Scans the QR and pays with any QRIS app</p>
+        </div>
+      </div>
+
+      <div id="phoneEmpty" class="phone phone-empty">
+        <p>No bill selected.</p>
+        <p class="muted">Create a bill in <strong>Your app</strong> and its QR shows up here.</p>
+      </div>
+
+      <div id="phone" class="phone" hidden>
+        <p id="pMerchant" class="merchant"></p>
+        <div id="pQr" class="qr" role="img" aria-label="Dynamic QRIS code"></div>
+        <p class="pay-label">Pay exactly</p>
+        <p id="pAmount" class="pay-amount"></p>
+        <p id="pBreak" class="breakdown"></p>
+        <p id="pStatus" class="status" aria-live="polite"></p>
+        <p id="pTimer" class="timer"></p>
+      </div>
+
+      <div id="payActions" class="pay-actions" hidden>
+        <p class="actions-h">Simulate the payment</p>
+        <button id="payExact" class="btn primary" type="button"></button>
+        <button id="payBase" class="btn" type="button"></button>
+        <form id="payCustom" class="inline" novalidate>
+          <label class="sr-only" for="customAmt">Custom amount</label>
+          <input id="customAmt" type="number" min="1" placeholder="Other amount">
+          <button class="btn" type="submit">Pay</button>
+        </form>
+        <div class="row split">
+          <button id="skip" class="btn ghost" type="button">Fast-forward to expiry</button>
+          <button id="cancel" class="btn ghost danger" type="button">Cancel bill</button>
+        </div>
+      </div>
+
+      <details class="qris-raw" id="qrisRawBox" hidden>
+        <summary>Dynamic QRIS string</summary>
+        <pre id="qrisRaw" class="code"></pre>
+        <p class="hint">Tag <code>01</code> is now <code>12</code> (dynamic), tag <code>54</code> holds the amount, tag <code>63</code> is a fresh CRC-16.</p>
+      </details>
+    </section>
+
+    <!-- 3. What the gateway does -->
+    <section class="panel log-panel" aria-labelledby="log-h">
+      <div class="panel-head">
+        <span class="step">3</span>
+        <div>
+          <h2 id="log-h">Gateway log</h2>
+          <p class="sub" id="pollLine">Idle: no open bills, GoBiz is not polled.</p>
+        </div>
+        <button id="clearLog" class="btn ghost small" type="button">Clear</button>
+      </div>
+      <ol id="log" class="log" aria-live="polite"></ol>
+      <p id="logEmpty" class="empty">Nothing yet. Every API call, GoBiz poll, match and webhook appears here.</p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>Shinzu Payment Gateway is MIT-licensed and self-hosted. The real gateway reads your GoBiz transactions through an unofficial API: read the <a href="https://github.com/mrtheo-hub/shinzu-payment-gateway#read-this-first">warnings</a> before you use it. Not affiliated with Gojek, GoTo, GoPay or GoBiz.</p>
+  </footer>
+
+  <script src="vendor/qrcode.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
