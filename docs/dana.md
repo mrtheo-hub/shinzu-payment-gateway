@@ -1,5 +1,7 @@
 # DANA QRIS Acquirer
 
+> **Under development.** This integration is available for testing. Live payment confirmation has yet to be verified end to end.
+
 Use this provider when the merchant receiving the money is onboarded for DANA QRIS Acquirer MPM. DANA generates the QRIS for the exact invoice amount. Customers can scan it with DANA or another supported QRIS app. [DANA QRIS Acquirer overview](https://dashboard.dana.id/api-docs-v2/api/qris-acquirer/overview)
 
 If your customers already pay a GoPay merchant QRIS by scanning it with DANA, keep using the GoBiz provider. The new integration changes which merchant account receives the payment. For the in-app DANA Bisnis product, DANA documents checking incoming payments in Riwayat Transaksi. An app QRIS by itself does not supply the developer credentials required by this provider. [DANA Bisnis QRIS guide](https://www.dana.id/mikrobisnis/qr)

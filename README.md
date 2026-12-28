@@ -15,6 +15,8 @@ Create a QRIS per order and receive a signed webhook when payment is confirmed.
 
 </div>
 
+> **DANA is under development.** The QRIS Acquirer integration is available for testing. Live payment confirmation is still unverified, and session-based transaction lookup for DANA Bisnis is still being evaluated.
+
 ---
 
 > **Try it without installing anything:** [shinzu-payment-gateway-demo.vercel.app](https://shinzu-payment-gateway-demo.vercel.app) runs the whole flow in your browser. Create a bill, pay it as the customer, and watch the GoBiz poll, the match and the signed webhook. No account, no real money. Source in [`demo/`](demo/).
@@ -461,6 +463,8 @@ How to use it:
 <summary><b>Klik untuk buka / tutup</b></summary>
 
 Untuk merchant GoPay, gateway menambah **kode unik** (Rp1–499) ke tagihan dan mengecek mutasi GoBiz. Untuk merchant DANA, gateway membuat QRIS nominal pas lewat **QRIS Acquirer** dan menerima konfirmasi pembayaran dari DANA. Uang masuk ke akun merchant sesuai provider yang dipilih. [Panduan DANA](docs/dana.md)
+
+**DANA masih dalam pengembangan.** Integrasi QRIS Acquirer tersedia untuk uji coba. Konfirmasi pembayaran live belum terverifikasi dan pengecekan mutasi DANA Bisnis lewat sesi login masih dievaluasi.
 
 Cara pakai singkat:
 
