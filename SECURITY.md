@@ -11,7 +11,7 @@ Report privately through GitHub: open this repository's **Security** tab and cho
 - steps to reproduce, or a proof of concept;
 - the version or commit you tested.
 
-Do not include real GoBiz tokens, merchant ids, QRIS strings or customer data in the report.
+Use synthetic data. Keep GoBiz tokens, DANA private keys, merchant IDs, real QRIS strings, and customer data out of reports.
 
 You should get a first reply within 7 days. We will agree on a fix and a disclosure date with you, and credit you
 in the changelog unless you prefer not to be named.
@@ -22,7 +22,7 @@ In scope: this repository's code, for example authentication bypass, signature o
 a bill marked paid without a matching payment, a transaction paying two bills, token leakage, or injection.
 
 Out of scope:
-- GoBiz / GoPay / Gojek systems themselves. Report those to GoTo.
+- GoBiz and GoPay systems or the DANA platform itself. Report those to the respective provider.
 - Deployments that expose the gateway port to the internet, against the documentation.
 - Account limits applied by GoBiz.
 
@@ -35,4 +35,6 @@ Only the latest release gets security fixes.
 - Keep the gateway on `127.0.0.1` or a private network. It has no TLS.
 - Use different random `API_KEY` and `WEBHOOK_SECRET` values, 24+ characters each.
 - Treat `data/gobiz-session.json` like a password: file mode 600, never in git or public backups.
+- Store the DANA private PEM in a protected local file. Use DANA's public key for the matching environment.
+- Forward just `POST /v1.0/debit/notify` from your HTTPS reverse proxy. Keep the signed path and body intact, and keep all admin and invoice routes off that public listener.
 - Verify every webhook signature and timestamp.

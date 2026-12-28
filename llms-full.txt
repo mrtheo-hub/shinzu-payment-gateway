@@ -1,14 +1,14 @@
 # Shinzu Payment Gateway — full reference for AI agents and LLMs
 
 This file is written for AI coding agents (Claude, ChatGPT, Cursor, Copilot, Codex and similar).
-It is complete: an agent should not need any other document to install this gateway or integrate it into an app.
+This is the integration reference. See docs/dana.md for DANA Merchant Portal onboarding and reverse proxy setup.
 The human will paste this file and then add a request such as "add QRIS payment to my checkout".
 
 ====================================================================
 ## 0. Rules for the agent
 ====================================================================
 
-1. Never ask the human to paste secrets (API_KEY, WEBHOOK_SECRET, GoBiz OTP, tokens) into the chat.
+1. Never ask the human to paste secrets (API_KEY, WEBHOOK_SECRET, GoBiz OTP, tokens, DANA private key) into the chat.
    Tell them which variable to set in `.env` and let them fill it in themselves.
 2. Never commit `.env`, `data/`, `data/gobiz-session.json`, or any `*.db` file. They hold secrets and live account tokens.
 3. Never expose the gateway port (default 8787) to the internet. The human's app calls it from the same machine or private network.
@@ -30,7 +30,7 @@ The human will paste this file and then add a request such as "add QRIS payment 
 ## 1. What it is
 ====================================================================
 
-A self-hosted Node.js service for ONE GoPay merchant account (GoBiz).
+A self-hosted Node.js service for one GoPay merchant account (GoBiz) and/or one DANA QRIS Acquirer merchant.
 
 - Input: the merchant's static QRIS string (starts with `000201`).
 - For each bill it creates a dynamic QRIS with a fixed amount = base amount + unique code (Rp1..Rp499 by default).
@@ -43,9 +43,31 @@ A self-hosted Node.js service for ONE GoPay merchant account (GoBiz).
 
 Important facts:
 - The GoBiz API is UNOFFICIAL (the same internal calls the GoBiz web dashboard uses). It can change or the account can be limited without notice.
-- Single merchant per install. To serve several merchants, run several instances with different `DATA_DIR`, `PORT`, `.env`.
+- One merchant per provider per install. To serve several merchants on one provider, use separate `DATA_DIR`, `PORT`, and `.env`.
 - No refunds, no payouts. It only confirms incoming QRIS/GoPay payments in rupiah (IDR, integer, no decimals).
 - No built-in pay page. The human's app renders the `qris` string as a QR code.
+
+## DANA QRIS Acquirer (MPM)
+
+For a DANA merchant, use the official DANA Merchant Portal credentials. Set DANA_ENABLED=true and
+DANA_ENV=sandbox (or production only after onboarding), DANA_PARTNER_ID, DANA_MERCHANT_ID,
+DANA_STORE_ID, DANA_CHANNEL_ID, DANA_PRIVATE_KEY_PATH (merchant RSA PEM), and DANA_PUBLIC_KEY_PATH
+(DANA's public PEM for the same environment). DANA_ORIGIN is optional. DANA Bisnis app QR codes do
+not provide these credentials. If QRIS_STATIC is also set, GoBiz remains the default unless
+DEFAULT_PROVIDER=dana. A DANA-only setup leaves QRIS_STATIC empty.
+
+POST /v1/invoices with {"provider":"dana","amount":10000} and a stable Idempotency-Key of 1–100
+printable non-space characters. The response includes provider, exact amount, unique_code: 0, and
+qris from DANA. After a timeout, retry the identical request with the same key. A changed payload
+under the same key returns 409 idempotency_conflict. Do not decide a payment succeeded from a QR
+or a create response. Use the stored status read with GET /v1/invoices/:id, payment.paid, or
+POST /v1/invoices/:id/refresh for a server-side Query Payment call. The DANA cancel endpoint case
+returns 409 dana_cancel_unsupported. Let the DANA QR expire or manage it in the Merchant Portal.
+
+Configure HTTPS for POST /v1.0/debit/notify only. Forward the exact path and body with DANA
+signature headers and an upstream localhost Host header. The gateway verifies DANA's signature,
+partner, merchant, transaction reference, amount, currency and final status before settling.
+This inbound signature is separate from the gateway's existing HMAC-signed payment.paid event.
 
 ====================================================================
 ## 2. Install and run

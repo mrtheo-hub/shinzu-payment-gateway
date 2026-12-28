@@ -4,6 +4,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { toDynamic, parseTlv } = require('./qris');
 const { GobizError, normalizePhone } = require('./gobiz');
+const { NOTIFY, wibTimestamp } = require('./dana');
 
 const MIN_AMOUNT = 1000;
 const MAX_AMOUNT = 10000000;
@@ -41,15 +42,16 @@ function merchantName(staticQris) {
 function view(inv, { payUrlTemplate = '', apiKey = '', merchant = null } = {}) {
   return {
     id: inv.id,
+    provider: inv.provider ?? 'gobiz',
     reference: inv.reference,
     description: inv.description,
     status: inv.status,
     base_amount: inv.base_amount,
     unique_code: inv.unique_code,
     amount: inv.amount,
-    qris: inv.qris,
-    pay_url: payUrl(payUrlTemplate, apiKey, inv.id),
-    merchant_name: merchant,
+    qris: inv.qris || null,
+    pay_url: inv.qris ? payUrl(payUrlTemplate, apiKey, inv.id) : null,
+    merchant_name: inv.provider === 'dana' ? merchantName(inv.qris) : merchant,
     created_at: new Date(inv.created_at).toISOString(),
     expires_at: new Date(inv.expires_at).toISOString(),
     paid_at: inv.paid_at ? new Date(inv.paid_at).toISOString() : null,
@@ -84,8 +86,10 @@ function readJson(req, limit = BODY_LIMIT) {
 
 const CODE_BY_STATUS = { 400: 'validation_error', 401: 'unauthorized', 404: 'not_found', 409: 'conflict', 413: 'validation_error', 422: 'validation_error' };
 
-function createServer({ store, gobiz, poller, apiKey, staticQris, payUrlTemplate = '', version = null, now = Date.now }) {
+function createServer({ store, gobiz, dana = null, defaultProvider = 'gobiz', poller, apiKey,
+  staticQris, payUrlTemplate = '', version = null, now = Date.now }) {
   const viewOpts = { payUrlTemplate, apiKey, merchant: merchantName(staticQris) };
+  const generating = new Map();
   const logins = new Map(); // login_id -> { otpToken, expiresAt, tries }; memory only, never written to disk
   let otpRequests = [];
   const authHits = new Map(); // ip -> request times in the last LOGIN_TTL_MS
@@ -142,15 +146,51 @@ function createServer({ store, gobiz, poller, apiKey, staticQris, payUrlTemplate
     throw httpError(404, 'not_found', 'Not found.');
   }
 
+  async function prepareDana(invoice) {
+    if (invoice.status !== 'creating') return invoice;
+    if (invoice.expires_at <= now()) {
+      store.expire(now());
+      return store.get(invoice.id);
+    }
+    if (!generating.has(invoice.id)) {
+      const pending = dana.generate(invoice)
+        .then((qr) => store.saveDanaQr(invoice.id, qr))
+        .finally(() => generating.delete(invoice.id));
+      generating.set(invoice.id, pending);
+    }
+    return generating.get(invoice.id);
+  }
+
+  async function notify(req, send) {
+    const response = (status, responseCode, responseMessage) =>
+      send(status, { responseCode, responseMessage }, { 'x-timestamp': wibTimestamp(now()) });
+    if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return response(400, '4005600', 'Invalid content type');
+    }
+    try {
+      const body = await readJson(req);
+      if (!dana.verifyNotification(body, req.headers)) return response(401, '4015600', 'Invalid signature');
+      const evidence = dana.notification(body);
+      const invoice = store.get(body.originalPartnerReferenceNo);
+      if (!invoice || invoice.provider !== 'dana') return response(500, '5005601', 'Unknown invoice');
+      if (evidence && !store.markDanaPaid(invoice.id, evidence)) return response(500, '5005601', 'Payment evidence does not match');
+      return response(200, '2005600', 'Successful');
+    } catch (error) {
+      if (error.status === 400 || error.status === 413) return response(error.status, '4005600', 'Invalid notification');
+      return response(500, '5005601', 'Notification not processed');
+    }
+  }
+
   return http.createServer(async (req, res) => {
-    const send = (status, body) => {
-      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+    const send = (status, body, headers = {}) => {
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...headers });
       res.end(JSON.stringify(body));
     };
     const fail = (status, code, message) => send(status, { error: { message, code } });
     try {
       if (!LOCAL_HOSTS.has(hostName(req.headers.host))) return fail(403, 'forbidden_host', 'Host not allowed.');
       if (Number(req.headers['content-length']) > BODY_LIMIT) return fail(413, 'validation_error', 'Body too large.');
+      if (dana && req.method === 'POST' && req.url === NOTIFY) return await notify(req, send);
 
       const url = new URL(req.url, 'http://local');
       const parts = url.pathname.split('/').filter(Boolean); // ['v1','invoices',id,'cancel']
@@ -166,10 +206,11 @@ function createServer({ store, gobiz, poller, apiKey, staticQris, payUrlTemplate
       if (parts[0] !== 'v1') return fail(404, 'not_found', 'Not found.');
 
       if (isHealth) {
-        const s = gobiz.session;
+        const s = gobiz?.session;
         return send(200, {
           ok: true,
-          gobiz: gobiz.loggedIn ? 'ok' : 'login_required',
+          gobiz: gobiz ? (gobiz.loggedIn ? 'ok' : 'login_required') : 'disabled',
+          ...(dana ? { dana: 'configured', default_provider: defaultProvider } : {}),
           merchant_id: s?.merchant_id || null,
           session_updated_at: s?.updated_at || null,
           pending: store.pendingCount(),
@@ -179,28 +220,45 @@ function createServer({ store, gobiz, poller, apiKey, staticQris, payUrlTemplate
         });
       }
 
-      if (parts[1] === 'auth' && req.method === 'POST' && parts.length === 3) return await auth(req, res, parts[2], send);
+      if (parts[1] === 'auth' && req.method === 'POST' && parts.length === 3) {
+        if (!gobiz) return fail(503, 'provider_disabled', 'GoBiz is not configured.');
+        return await auth(req, res, parts[2], send);
+      }
 
       if (parts[1] !== 'invoices') return fail(404, 'not_found', 'Not found.');
 
       if (req.method === 'POST' && parts.length === 2) {
         const body = await readJson(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return fail(422, 'validation_error', 'Expected an invoice object.');
         const baseAmount = Math.round(Number(body.amount));
         if (!Number.isSafeInteger(baseAmount) || baseAmount < MIN_AMOUNT || baseAmount > MAX_AMOUNT) {
           return fail(422, 'validation_error', `Amount must be between Rp${MIN_AMOUNT} and Rp${MAX_AMOUNT}.`);
         }
         if (body.callback_url && !/^https?:\/\//i.test(String(body.callback_url))) return fail(422, 'validation_error', 'callback_url must be http(s).');
-        if (!gobiz.loggedIn) return fail(503, 'gobiz_login_required', 'Gateway is not logged in to GoBiz, so bills cannot be checked. Log in with npm run login or POST /v1/auth/otp.');
+        const provider = body.provider ?? defaultProvider;
+        if (provider !== 'gobiz' && provider !== 'dana') return fail(422, 'validation_error', 'Provider must be gobiz or dana.');
         const minutes = Math.min(60, Math.max(5, Number(body.expires_in) || 15));
-        const inv = store.create({
+        const invoiceInput = {
           baseAmount,
           reference: body.reference ? String(body.reference).slice(0, 100) : null,
           description: body.description ? String(body.description).slice(0, 200) : null,
           callbackUrl: body.callback_url ? String(body.callback_url) : null,
           idempotencyKey: req.headers['idempotency-key'] ? String(req.headers['idempotency-key']).slice(0, 100) : null,
-          expiresInMs: minutes * 60 * 1000,
-          makeQris: (amount) => toDynamic(staticQris, amount)
-        });
+          expiresInMs: Math.round(minutes * 60 * 1000)
+        };
+        if (provider === 'dana') {
+          if (!dana) return fail(503, 'provider_disabled', 'DANA is not configured.');
+          if (!Number.isSafeInteger(Number(body.amount))) return fail(422, 'validation_error', 'DANA amount must be whole rupiah.');
+          if (!invoiceInput.idempotencyKey || String(req.headers['idempotency-key']).length > 100 ||
+            !/^[\x21-\x7e]+$/.test(invoiceInput.idempotencyKey)) {
+            return fail(422, 'validation_error', 'DANA requires an Idempotency-Key of 1–100 printable characters without spaces.');
+          }
+          const inv = await prepareDana(store.reserveDana(invoiceInput));
+          return send(201, view(inv, viewOpts));
+        }
+        if (!gobiz) return fail(503, 'provider_disabled', 'GoBiz is not configured.');
+        if (!gobiz.loggedIn) return fail(503, 'gobiz_login_required', 'Gateway is not logged in to GoBiz, so bills cannot be checked. Log in with npm run login or POST /v1/auth/otp.');
+        const inv = store.create({ ...invoiceInput, makeQris: (amount) => toDynamic(staticQris, amount) });
         return send(201, view(inv, viewOpts));
       }
 
@@ -209,7 +267,20 @@ function createServer({ store, gobiz, poller, apiKey, staticQris, payUrlTemplate
 
       if (req.method === 'GET' && parts.length === 3) return send(200, view(inv, viewOpts));
 
+      if (req.method === 'POST' && parts.length === 4 && parts[3] === 'refresh') {
+        if (inv.provider !== 'dana') return fail(409, 'conflict', 'Only DANA invoices support a status refresh.');
+        if (!dana) return fail(503, 'provider_disabled', 'DANA is not configured.');
+        if (inv.status !== 'paid') {
+          const evidence = await dana.query(inv);
+          if (evidence && !store.markDanaPaid(inv.id, evidence)) {
+            return fail(502, 'dana_payment_mismatch', 'DANA payment evidence does not match the invoice.');
+          }
+        }
+        return send(200, view(store.get(inv.id), viewOpts));
+      }
+
       if (req.method === 'POST' && parts.length === 4 && parts[3] === 'cancel') {
+        if (inv.provider === 'dana') return fail(409, 'dana_cancel_unsupported', 'Cancel DANA invoices through DANA or let the QR expire.');
         if (!store.cancel(inv.id)) return fail(409, 'conflict', `Bill is ${inv.status} and cannot be cancelled.`);
         return send(200, view(store.get(inv.id), viewOpts));
       }

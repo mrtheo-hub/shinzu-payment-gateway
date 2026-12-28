@@ -2,8 +2,8 @@
 
 # Shinzu Payment Gateway
 
-**Self-hosted dynamic QRIS for GoPay / GoBiz merchants.**
-Turn your static merchant QR into one exact-amount QR per order, and get a signed webhook the moment it is paid.
+**Self-hosted dynamic QRIS for GoPay / GoBiz and DANA merchants.**
+Create a QRIS per order and receive a signed webhook when payment is confirmed.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-0f766e.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org)
@@ -11,7 +11,7 @@ Turn your static merchant QR into one exact-amount QR per order, and get a signe
 [![Storage](https://img.shields.io/badge/storage-SQLite-003B57.svg?logo=sqlite&logoColor=white)](#how-it-works)
 [![AI ready](https://img.shields.io/badge/AI%20agents-llms--full.txt-7c3aed.svg)](llms-full.txt)
 
-**[Try the live simulator](https://shinzu-payment-gateway-demo.vercel.app)** · [Quick start](#quick-start) · [API](#api-reference) · [Webhook](#webhook) · [Matching rules](#matching-rules) · [FAQ](#faq) · [Bahasa Indonesia](#bahasa-indonesia-ringkas)
+**[Try the GoBiz simulator](https://shinzu-payment-gateway-demo.vercel.app)** · [Quick start](#quick-start) · [DANA setup](docs/dana.md) · [API](#api-reference) · [Webhook](#webhook) · [FAQ](#faq) · [Bahasa Indonesia](#bahasa-indonesia-ringkas)
 
 </div>
 
@@ -23,10 +23,17 @@ Turn your static merchant QR into one exact-amount QR per order, and get a signe
 
 ## Features
 
+| Provider | QRIS and amount | How the gateway confirms payment |
+|---|---|---|
+| `gobiz` | GoPay merchant QRIS with an added unique amount code | Settled transactions in the GoBiz feed |
+| `dana` | Official DANA QRIS Acquirer MPM, exact amount | Signed Finish Notify or explicit Query Payment |
+
+Both QRIS providers can accept payment from participating banking and wallet apps, including DANA. Choose the provider based on the **merchant account receiving the money**. [DANA QRIS setup](docs/dana.md)
+
 | | |
 |---|---|
-| **Dynamic QRIS per bill** | Built from your own static QRIS: EMVCo tag 54 amount, recomputed CRC. Payable from any bank or e-wallet app. |
-| **Unique-code matching** | Each bill gets base + Rp1..499, reserved until it expires, so no two open bills share an amount. |
+| **Dynamic QRIS per bill** | Built from your GoPay merchant QRIS or issued directly by DANA. |
+| **Unique-code matching** | GoBiz bills get base + Rp1..499, reserved through the expiry grace period. |
 | **Paid status from GoBiz** | Reads your GoBiz transaction feed, only while a bill is open. No PSP account needed. |
 | **Signed webhooks** | `payment.paid` with HMAC-SHA256, timestamp, retry with backoff up to 10 times. |
 | **Safe by default** | Localhost only, Bearer API key, Host guard, body cap, rate-limited login, one transaction can pay one bill. |
@@ -37,16 +44,16 @@ Turn your static merchant QR into one exact-amount QR per order, and get a signe
 
 ## What it solves
 
-You already have a **static** QRIS from your GoPay merchant account (GoBiz). Customers can pay it any amount, so you cannot tell which order a payment belongs to. This gateway fixes that:
+For a **static GoPay merchant QRIS** (GoBiz), the gateway identifies orders by exact amount:
 
 1. For every bill it builds a **dynamic QRIS** from your static one, with a fixed amount.
 2. It adds a small **unique code** (Rp1 to Rp499 by default) so no two open bills share the same amount.
 3. It checks your **GoBiz transaction feed** and marks the bill paid when that exact amount settles.
 4. It calls your **webhook** with a signed `payment.paid` event.
 
-Money goes straight from the customer to your own GoPay merchant account. This software never holds, routes or touches funds.
+For **DANA QRIS Acquirer**, DANA generates the QR and matches payments by a unique invoice reference. Money goes to the configured provider's merchant account.
 
-It is a single Node.js process with a SQLite file. One install serves one merchant account. You run it on your own server, next to your app.
+It is a single Node.js process with a SQLite file. One install can serve one merchant account per enabled provider. Run it next to your app.
 
 > **Using an AI coding agent?** Give it [`llms-full.txt`](llms-full.txt). It is one plain-text file with everything an agent needs to install, configure and integrate this gateway. See [Using an AI agent](#using-an-ai-agent).
 
@@ -77,7 +84,7 @@ The examples below are starting points. Adapt them to how your code already work
 > [!CAUTION]
 > **`data/gobiz-session.json` holds live login tokens for your merchant account.** Anyone with that file can read your transactions. Never commit it, share it, or put it in a public backup.
 
-- **This software does not hold funds** and is not a payment service provider. It only creates QR codes and reads your own transaction history.
+- **This software does not hold funds.** It creates QRIS invoices and reconciles evidence from your configured provider.
 - No warranty. See [LICENSE](LICENSE).
 
 ---
@@ -113,7 +120,9 @@ sequenceDiagram
 
 ## Quick start
 
-Requirements: **Node.js 22.12 or newer**, a GoPay merchant account with GoBiz login (phone + OTP), and your static QRIS. `better-sqlite3` ships prebuilt binaries for common platforms. Elsewhere it needs a C++ build toolchain.
+Use the [DANA setup guide](docs/dana.md) for a DANA-only or dual-provider installation.
+
+For GoBiz, use **Node.js 22.12 or newer**, a GoPay merchant account with GoBiz login (phone + OTP), and your static QRIS. `better-sqlite3` ships prebuilt binaries for common platforms. Elsewhere it needs a C++ build toolchain.
 
 ```bash
 git clone https://github.com/mrtheo-hub/shinzu-payment-gateway.git
@@ -158,7 +167,9 @@ All settings come from environment variables or `.env` in the project folder.
 | `PORT` | `8787` | Listen port. |
 | `API_KEY` | — **required** | Bearer key for every API call. 24+ chars. |
 | `WEBHOOK_SECRET` | — **required** | HMAC key for webhook signatures. 24+ chars. |
-| `QRIS_STATIC` | — **required** | Your static merchant QRIS text (`000201...6304XXXX`). |
+| `QRIS_STATIC` | for GoBiz | Your static GoPay merchant QRIS text (`000201...6304XXXX`). |
+| `DEFAULT_PROVIDER` | GoBiz if configured, otherwise DANA | Provider for invoice requests that omit `provider`. |
+| `DANA_ENABLED` | `false` | Enable the official DANA QRIS adapter. See [DANA credentials and webhook settings](docs/dana.md). |
 | `POLL_MS` | `6000` | GoBiz poll interval while a bill is open. Minimum 5000. |
 | `LATE_GRACE_MIN` | `30` | Minutes after expiry in which a payment still settles the bill (marked `late`). |
 | `UNIQUE_MAX` | `499` | Unique codes are `1..UNIQUE_MAX` rupiah. Clamped to 50..999. |
@@ -182,6 +193,8 @@ Guards:
 Errors look like `{"error": {"message": "...", "code": "..."}}`. Codes: `unauthorized`, `forbidden_host`, `validation_error`, `not_found`, `conflict`, `gobiz_login_required`, `unique_exhausted`, `rate_limited`, `gobiz_error`, `internal`.
 
 ### `POST /v1/invoices`
+
+Send `"provider": "dana"` to use DANA QRIS Acquirer with an `Idempotency-Key`. The amount is exact, `unique_code` is `0`, and `qris` comes from DANA. GoBiz remains the default when both providers are configured, unless changed via `DEFAULT_PROVIDER`. Responses include `provider`. See [DANA setup and examples](docs/dana.md).
 
 Create a bill.
 
@@ -235,6 +248,8 @@ Returns `503 gobiz_login_required` when the gateway is not logged in, because it
 Same shape as above. `status` is `pending`, `paid`, `expired` or `cancelled`.
 
 ### `POST /v1/invoices/:id/cancel`
+
+GoBiz only. DANA invoices return `409 dana_cancel_unsupported`. To reconcile a DANA invoice on demand, call `POST /v1/invoices/:id/refresh`. It checks DANA and returns the saved invoice. A missing or delayed notification never marks an invoice paid by itself.
 
 Cancels a `pending` bill. Anything else returns `409 conflict`.
 
@@ -394,8 +409,8 @@ Consequences:
 
 ## Limitations
 
-- **Single merchant.** One install = one GoBiz account and one static QRIS.
-- **Unofficial API.** Login or the transaction feed can break when GoBiz changes its dashboard. Watch `last_error` in `/v1/health`.
+- **One merchant per provider.** Run a separate instance and data directory for a second merchant on the same provider.
+- **GoBiz uses an unofficial API.** If its dashboard changes, login or the transaction feed can break. Watch `last_error` in `/v1/health`.
 - **Detection delay** is about the poll interval plus GoBiz's own settlement delay, usually seconds, sometimes longer.
 - **Refresh tokens expire.** When they do, `/v1/health` shows `login_required` and new bills return `503` until you log in again.
 - **No refunds, no payouts, no multi-currency.** It only confirms incoming QRIS/GoPay payments in rupiah.
@@ -406,10 +421,10 @@ Consequences:
 ## FAQ
 
 **Do I need a Midtrans / Xendit / other PSP account?**
-No. Payments go to your existing GoPay merchant account. You only need GoBiz login access.
+GoBiz needs your GoPay merchant account and GoBiz login. DANA needs QRIS Acquirer MPM credentials from DANA's Merchant Portal.
 
 **Does it work with QRIS from another bank or e-wallet?**
-QR generation works with any valid static QRIS. Payment detection only reads the GoBiz transaction feed, so the static QRIS must belong to the same GoPay merchant account you log in with.
+Use a GoPay merchant's static QRIS with the matching GoBiz session. To receive money in a DANA merchant account, use the DANA QRIS Acquirer integration. [DANA setup](docs/dana.md)
 
 **Can customers pay with any app?**
 Yes. Any QRIS-capable bank or e-wallet app can pay the dynamic QRIS.
@@ -445,7 +460,7 @@ How to use it:
 <details open>
 <summary><b>Klik untuk buka / tutup</b></summary>
 
-Gateway ini mengubah **QRIS statis** GoPay merchant kamu jadi **QRIS dinamis** per tagihan, dengan nominal + **kode unik** (Rp1–499). Lalu ia memantau **mutasi GoBiz** dan memanggil webhook kamu saat nominal persis itu masuk. Uang langsung masuk ke akun GoPay merchant kamu sendiri; software ini tidak memegang dana.
+Untuk merchant GoPay, gateway menambah **kode unik** (Rp1–499) ke tagihan dan mengecek mutasi GoBiz. Untuk merchant DANA, gateway membuat QRIS nominal pas lewat **QRIS Acquirer** dan menerima konfirmasi pembayaran dari DANA. Uang masuk ke akun merchant sesuai provider yang dipilih. [Panduan DANA](docs/dana.md)
 
 Cara pakai singkat:
 
@@ -470,4 +485,4 @@ Pakai AI agent? Salin seluruh isi [`llms-full.txt`](llms-full.txt) ke agent kamu
 - [CHANGELOG.md](CHANGELOG.md)
 - License: [MIT](LICENSE)
 
-Not affiliated with, endorsed by, or supported by Gojek, GoTo, GoPay or GoBiz. All trademarks belong to their owners.
+Independent project. Gojek, GoTo, GoPay, GoBiz, and DANA trademarks belong to their owners.

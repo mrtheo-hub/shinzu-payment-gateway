@@ -19,7 +19,8 @@ function signedEvent(inv, secret, now = Date.now()) {
       base_amount: inv.base_amount,
       unique_code: inv.unique_code,
       paid_at: new Date(inv.paid_at).toISOString(),
-      late: Boolean(inv.late)
+      late: Boolean(inv.late),
+      provider: inv.provider ?? 'gobiz'
     }
   });
   const ts = String(Math.floor(now / 1000));
@@ -63,7 +64,7 @@ function createPoller({ store, gobiz, graceMs, intervalMs, webhookSecret, callba
   async function tick() {
     store.expire();
     const open = store.matchable();
-    if (open.length && gobiz.loggedIn) {
+    if (open.length && gobiz?.loggedIn) {
       const since = Math.min(...open.map((i) => i.created_at)) - CLOCK_SKEW_MS;
       try {
         const txs = await gobiz.transactions(since, Date.now() + CLOCK_SKEW_MS);

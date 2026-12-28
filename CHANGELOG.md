@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.2.0]
+
+### Added
+
+- Official DANA QRIS Acquirer MPM with exact-amount invoices, signed Finish Notify, and on-demand Query Payment.
+- Per-invoice provider selection and DANA-only or dual-provider setup.
+- Persistent DANA reference across retries, provider-aware payment matching, and SQLite migration for existing GoBiz invoices.
+
 ## [1.1.0] - 2026-12-01
 
 ### Added

@@ -17,6 +17,37 @@ function parseHeaders(text) {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k.toLowerCase(), v]));
 }
 
+function danaConfig(env) {
+  if (env.DANA_ENABLED && !['true', 'false'].includes(env.DANA_ENABLED)) {
+    throw new Error('DANA_ENABLED must be true or false.');
+  }
+  if (env.DANA_ENABLED !== 'true') return null;
+  const fields = {
+    DANA_MERCHANT_ID: 64,
+    DANA_STORE_ID: 64,
+    DANA_PARTNER_ID: 36,
+    DANA_CHANNEL_ID: 5
+  };
+  for (const [key, max] of Object.entries(fields)) {
+    if (!env[key] || env[key].length > max || /[^\x21-\x7e]/.test(env[key])) throw new Error(`Invalid or missing ${key}.`);
+  }
+  const keyFile = (key) => {
+    if (!env[key]) throw new Error(`Missing in .env: ${key}`);
+    try { return fs.readFileSync(path.resolve(root, env[key]), 'utf8'); }
+    catch { throw new Error(`Cannot read key file configured by ${key}.`); }
+  };
+  return {
+    environment: env.DANA_ENV || 'sandbox',
+    merchantId: env.DANA_MERCHANT_ID,
+    storeId: env.DANA_STORE_ID,
+    partnerId: env.DANA_PARTNER_ID,
+    channelId: env.DANA_CHANNEL_ID,
+    privateKey: keyFile('DANA_PRIVATE_KEY_PATH'),
+    publicKey: keyFile('DANA_PUBLIC_KEY_PATH'),
+    origin: env.DANA_ORIGIN || ''
+  };
+}
+
 function loadConfig({ requireServer = true } = {}) {
   try { process.loadEnvFile(path.join(root, '.env')); } catch {}
   const env = process.env;
@@ -41,10 +72,15 @@ function loadConfig({ requireServer = true } = {}) {
   };
 
   if (requireServer) {
-    const missing = ['API_KEY', 'WEBHOOK_SECRET', 'QRIS_STATIC'].filter((k) => !env[k]);
+    const missing = ['API_KEY', 'WEBHOOK_SECRET'].filter((k) => !env[k]);
     if (missing.length) throw new Error(`Missing in .env: ${missing.join(', ')}`);
     if (cfg.apiKey.length < 24 || cfg.webhookSecret.length < 24) throw new Error('API_KEY and WEBHOOK_SECRET must each be at least 24 random characters.');
-    assertValid(cfg.staticQris);
+    if (cfg.staticQris) assertValid(cfg.staticQris);
+    cfg.dana = danaConfig(env);
+    cfg.defaultProvider = env.DEFAULT_PROVIDER || (cfg.staticQris ? 'gobiz' : 'dana');
+    if (!(cfg.defaultProvider === 'gobiz' && cfg.staticQris) && !(cfg.defaultProvider === 'dana' && cfg.dana)) {
+      throw new Error('DEFAULT_PROVIDER must be an enabled provider. Set QRIS_STATIC for GoBiz, or configure DANA_ENABLED=true.');
+    }
   }
   return cfg;
 }

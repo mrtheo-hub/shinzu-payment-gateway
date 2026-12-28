@@ -1,8 +1,8 @@
 {
   "name": "shinzu-payment-gateway",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "Self-hosted dynamic QRIS gateway for GoPay/GoBiz merchants: static QRIS to per-bill dynamic QRIS with a unique amount, paid status from the GoBiz transaction feed.",
+  "description": "Self-hosted dynamic QRIS gateway for GoPay/GoBiz and DANA QRIS Acquirer merchants.",
   "license": "MIT",
   "main": "index.js",
   "scripts": {
@@ -15,6 +15,7 @@
     "qris",
     "gopay",
     "gobiz",
+    "dana",
     "payment-gateway",
     "indonesia",
     "self-hosted"
